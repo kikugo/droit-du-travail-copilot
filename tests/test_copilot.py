@@ -43,6 +43,17 @@ def test_preavis_none_for_serious_misconduct(statut):
     assert calculators.preavis(60, statut).valeur == 0
 
 
+@pytest.mark.parametrize("mois", [0, 4, 12, 36, 120])
+def test_preavis_sets_no_duration_for_a_resignation(mois):
+    # L1234-1 only covers dismissal; L1237-1 leaves a resignation to the collective agreement
+    res = calculators.preavis(mois, rupture="demission")
+    assert res.valeur is None
+    assert res.articles == ["L1237-1"]
+    assert "convention" in res.explication
+    # sales reps (L7313-9) and journalists (L7112-2) do have a duration in the Code
+    assert "durée générale" in res.explication and "VRP" in res.explication
+
+
 @pytest.mark.parametrize(
     "mois, salaire, attendu",
     [
@@ -75,6 +86,7 @@ def test_indemnite_cites_its_articles():
         (lambda: calculators.preavis(-1), ValueError),
         (lambda: calculators.preavis("3 ans"), TypeError),
         (lambda: calculators.preavis(12, "licenciement"), ValueError),
+        (lambda: calculators.preavis(12, rupture="retraite"), ValueError),
         (lambda: calculators.indemnite_licenciement(12, -5), ValueError),
         (lambda: calculators.indemnite_licenciement(12, True), TypeError),
     ],
@@ -188,6 +200,7 @@ CORPUS = Corpus(
     [
         art("LEGIARTI000006901112", "L1234-1", text="Préavis..."),
         art("LEGIARTI000006901125", "L1234-9", text="Indemnité..."),
+        art("LEGIARTI000006901174", "L1237-1", text="Démission..."),
         art("LEGIARTI000035644692", "R1234-2", text="Un quart de mois..."),
         art(
             "KALIARTI1#1",
@@ -217,6 +230,19 @@ def tools(piste=None, search=None):
     calls: list[ToolCall] = []
     ctx = ToolContext(search=search or (lambda q, s: [hit("L1234-1")]), corpus=CORPUS, piste=piste)
     return {t.name: t for t in make_tools(ctx, calls)}, calls
+
+
+def test_preavis_tool_makes_the_model_say_how_the_contract_ends():
+    tool = tools()[0]["preavis"]
+    assert "rupture" in tool.parameters()["required"]
+
+
+def test_preavis_tool_cites_the_resignation_article():
+    by_name, calls = tools()
+    out = json.loads(by_name["preavis"](36, "demission"))
+    assert out["valeur"] is None
+    assert [a["num"] for a in out["articles"]] == ["L1237-1"]
+    assert calls[-1].nums == ["L1237-1"]
 
 
 def test_corpus_merges_split_pieces():
@@ -317,7 +343,7 @@ class StubAgent:
         self.tools, self.answer = {t.name: t for t in tools}, answer
 
     async def run(self, question):
-        self.tools["preavis"](36)  # what the model would do
+        self.tools["preavis"](36, "licenciement")  # what the model would do
         return SimpleNamespace(
             text=self.answer,
             usage_details={
@@ -340,7 +366,7 @@ def test_ask_returns_answer_citations_tools_and_trace_id():
     assert result.tool_calls == [
         {
             "name": "preavis",
-            "args": {"anciennete_mois": 36, "statut": "normal"},
+            "args": {"anciennete_mois": 36, "rupture": "licenciement", "statut": "normal"},
             "nums": ["L1234-1"],
         }
     ]

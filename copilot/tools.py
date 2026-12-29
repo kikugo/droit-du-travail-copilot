@@ -178,17 +178,24 @@ def make_tools(ctx: ToolContext, calls: list[ToolCall]) -> list:
         name="preavis",
         description=(
             "Calcule la durée minimale légale du préavis de licenciement (article L1234-1) "
-            "selon l'ancienneté en mois et le motif."
+            "selon l'ancienneté en mois et le motif. Pour une démission, le Code ne fixe pas de "
+            "durée générale : l'outil renvoie l'article L1237-1, sans durée."
         ),
     )
     def preavis(
         anciennete_mois: Annotated[int, Field(description="Ancienneté en mois complets.", ge=0)],
+        rupture: Annotated[
+            str,
+            Field(
+                description="'licenciement' (décidé par l'employeur) ou 'demission' (par le salarié)."
+            ),
+        ],
         statut: Annotated[
             str, Field(description="'normal', 'faute_grave' ou 'faute_lourde'.")
         ] = "normal",
     ) -> str:
-        res = calculators.preavis(anciennete_mois, statut)
-        _record("preavis", {"anciennete_mois": anciennete_mois, "statut": statut},
+        res = calculators.preavis(anciennete_mois, statut, rupture)
+        _record("preavis", {"anciennete_mois": anciennete_mois, "rupture": rupture, "statut": statut},
                 [_cite_code(n) for n in res.articles], [_calc_text(res)])  # fmt: skip
         return _calc_output(res)
 
