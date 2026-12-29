@@ -57,10 +57,25 @@ jobs:
             --resource-group "${{ vars.RESOURCE_GROUP }}" \
             --image "$IMAGE:${{ github.sha }}" \
             --output none
-      - name: Health check (the app scales from zero, so allow a cold start)
+      - name: Check that this commit is the one serving (the app scales from zero, so allow a cold start)
+        env:
+          APP: ${{ vars.CONTAINER_APP_NAME }}
+          GROUP: ${{ vars.RESOURCE_GROUP }}
+          URL: ${{ vars.APP_URL }}
         run: |
-          for i in $(seq 1 12); do
-            curl -fsS "${{ vars.APP_URL }}/health" && exit 0
-            sleep 10
+          # Azure keeps the old revision serving until the new one is ready, so an answer from
+          # /health proves nothing on its own. The request also wakes the app up.
+          for i in $(seq 1 24); do
+            read -r latest ready image <<< "$(az containerapp show --name "$APP" --resource-group "$GROUP" --output tsv \
+              --query "join(' ', [properties.latestRevisionName, properties.latestReadyRevisionName || 'none', properties.template.containers[0].image])")"
+            code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$URL/health" || true)
+            echo "latest $latest, ready $ready, health $code"
+            if [ "$latest" = "$ready" ] && [ "$image" = "$IMAGE:$GITHUB_SHA" ] && [ "$code" = 200 ]; then
+              exit 0
+            fi
+            sleep 5
           done
+          echo "::error::$IMAGE:$GITHUB_SHA is not serving. Latest revision: $latest. Last ready: $ready. Health: $code."
+          az containerapp revision show --name "$APP" --resource-group "$GROUP" --revision "$latest" \
+            --query "properties.{state:runningState,detail:runningStateDetails,health:healthState}" --output json || true
           exit 1
