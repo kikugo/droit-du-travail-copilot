@@ -259,6 +259,6 @@ def test_tool_calls_tag_their_span_with_article_numbers():
     calls = []
     tools = {t.name: t for t in make_tools(ToolContext(search=lambda q, s: [], corpus=CORPUS), calls)}
     with trace.get_tracer("test").start_as_current_span("execute_tool preavis"):
-        tools["preavis"](36)
+        tools["preavis"](36, "licenciement")
     (span,) = [s for s in exporter.get_finished_spans() if s.name == "execute_tool preavis"]
     assert span.attributes["copilot.tool.nums"] == ("L1234-1",)

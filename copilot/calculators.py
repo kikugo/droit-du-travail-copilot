@@ -2,7 +2,8 @@
 
 Not handled: agreement-specific rules (Syntec, HCR...), inaptitude d'origine professionnelle
 (doubled indemnity, L1226-14), the reference salary itself (R1234-4: the caller passes it),
-CDD, rupture conventionnelle.
+CDD, rupture conventionnelle, resignation notice set for one profession (VRP L7313-9,
+journalists L7112-2).
 """
 
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 
 STATUTS = ("normal", "faute_grave", "faute_lourde")
+RUPTURES = ("licenciement", "demission")
 
 
 @dataclass(frozen=True)
@@ -30,9 +32,23 @@ def _check(anciennete_mois, statut: str) -> int:
     return int(anciennete_mois)  # only complete months count
 
 
-def preavis(anciennete_mois: int, statut: str = "normal") -> Resultat:
-    """Préavis de licenciement minimum (article L1234-1)."""
+def preavis(
+    anciennete_mois: int, statut: str = "normal", rupture: str = "licenciement"
+) -> Resultat:
+    """Préavis de licenciement minimum (L1234-1). Pas de durée générale pour une démission."""
     mois = _check(anciennete_mois, statut)
+    if rupture not in RUPTURES:
+        raise ValueError(f"rupture doit être l'une de {RUPTURES}")
+    if rupture == "demission":
+        return Resultat(
+            None,
+            "mois",
+            ["L1237-1"],
+            "Démission : le Code du travail ne fixe pas de durée générale de préavis. Elle vient "
+            "de la convention ou de l'accord collectif, ou à défaut des usages (L1237-1), sauf "
+            "règle propre à une profession ou à un contrat (VRP, journaliste, CDD...). "
+            "Les durées de L1234-1 ne valent que pour un licenciement.",
+        )
     if statut != "normal":
         return Resultat(
             0, "mois", ["L1234-1"], "Pas de préavis en cas de faute grave ou lourde (L1234-1)."
