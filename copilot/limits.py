@@ -6,6 +6,7 @@ when DAILY_COUNTER_BLOB_URL is set it is kept in one small blob per UTC day, upd
 ETag compare-and-swap. Without it (local runs, tests) the count stays in memory.
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -36,11 +37,19 @@ class MemoryCounter:
 
 
 class BlobCounter:
-    """One blob per day (daily/2026-11-13.txt) holding the count as text."""
+    """One blob per day (daily/2026-11-13.txt) holding the count as text.
 
-    def __init__(self, container, attempts: int = 5, closers=()):
+    Questions take turns: a burst would otherwise lose the compare-and-swap to itself and go
+    uncounted. The retries are for the other writer, a second revision during a deploy.
+    `timeout_s` bounds each turn so that one stuck call doesn't hold up the questions behind it;
+    it leaves room for the sign-in to Azure that the first call after a cold start waits for.
+    """
+
+    def __init__(self, container, attempts: int = 5, closers=(), timeout_s: float = 15.0):
         self.container = container  # azure.storage.blob.aio.ContainerClient
         self.attempts = attempts
+        self.timeout_s = timeout_s
+        self._turn = asyncio.Lock()
         self._closers = [container.close, *closers]
 
     @classmethod
@@ -51,6 +60,10 @@ class BlobCounter:
         return cls(container, closers=[credential.close])
 
     async def take(self, day: str, cap: int) -> bool:
+        async with self._turn, asyncio.timeout(self.timeout_s):
+            return await self._add_one(day, cap)
+
+    async def _add_one(self, day: str, cap: int) -> bool:
         from azure.core import MatchConditions
         from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 
@@ -101,10 +114,13 @@ class Limiter:
             hits.popleft()
         if len(hits) >= self.per_ip:
             return "ip"
+        # Hold the slot before the first await, or questions sent together all see it free.
+        hits.append(now)
         day = datetime.fromtimestamp(now, UTC).date().isoformat()
         if not await self._take(day):
+            if now in hits:
+                hits.remove(now)
             return "daily"
-        hits.append(now)
         return None
 
     async def _take(self, day: str) -> bool:

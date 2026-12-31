@@ -88,12 +88,14 @@ class FakeBlob:
         self.store, self.name, self.race = store, name, race
 
     async def download_blob(self):
+        await asyncio.sleep(0)  # a network call: other requests run meanwhile
         if self.name not in self.store:
             raise ResourceNotFoundError("missing")
         data, etag = self.store[self.name]
         return SimpleNamespace(readall=_async(data), properties=SimpleNamespace(etag=etag))
 
     async def upload_blob(self, data, overwrite, etag=None, match_condition=None):
+        await asyncio.sleep(0)
         if self.race:  # another writer slips in between our read and write
             self.race -= 1
             old = int(self.store.get(self.name, (b"0", ""))[0])
@@ -151,6 +153,52 @@ def test_limiter_falls_back_to_memory_when_storage_fails():
     lim = Limiter(per_ip=100, daily_cap=1, clock=Clock(), counter=Broken())
     assert check(lim, "a") is None
     assert check(lim, "b") == "daily"
+
+
+def burst(lim, ips):
+    async def run():
+        return await asyncio.gather(*(lim.check(ip) for ip in ips))
+
+    return asyncio.run(run())
+
+
+def test_burst_from_one_address_stops_at_the_per_ip_limit():
+    lim = Limiter(per_ip=5, daily_cap=100, clock=Clock(), counter=BlobCounter(FakeContainer()))
+    answers = burst(lim, ["a"] * 30)
+    assert answers.count(None) == 5
+    assert answers.count("ip") == 25
+
+
+def test_burst_from_many_addresses_is_fully_counted_and_stops_at_the_daily_cap():
+    container = FakeContainer()
+    lim = Limiter(per_ip=5, daily_cap=10, clock=Clock(), counter=BlobCounter(container))
+    answers = burst(lim, [f"ip{i}" for i in range(40)])
+    assert answers.count(None) == 10
+    assert answers.count("daily") == 30
+    assert container.store["daily/2027-01-15.txt"][0] == b"10"
+
+
+def test_daily_refusal_does_not_use_up_the_per_ip_window():
+    lim = Limiter(per_ip=1, daily_cap=0, clock=Clock())
+    assert check(lim, "a") == "daily"
+    assert check(lim, "a") == "daily"  # not "ip", which would tell them to retry in a moment
+
+
+def test_hanging_storage_does_not_hold_up_the_questions_behind_it():
+    class Hanging(FakeContainer):
+        def get_blob_client(self, name):
+            async def download_blob():
+                await asyncio.sleep(3600)
+
+            return SimpleNamespace(download_blob=download_blob)
+
+    counter = BlobCounter(Hanging(), timeout_s=0.01)
+    lim = Limiter(per_ip=5, daily_cap=2, clock=Clock(), counter=counter)
+
+    async def run():
+        return await asyncio.wait_for(asyncio.gather(*(lim.check(ip) for ip in "abc")), 5)
+
+    assert sorted(asyncio.run(run()), key=str) == [None, None, "daily"]  # the in-memory cap
 
 
 def test_limiter_from_env_uses_blob_only_when_configured(monkeypatch):
